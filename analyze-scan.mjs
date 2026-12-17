@@ -259,7 +259,9 @@ function evalTagged(e, runs, ds) {
     });
     lines.push(table([dim, 'requests', 'new', 'evaluated', 'applied'], body));
   }
-  const checked = sum(rows, (r) => r.desc_checked);
+  // A gate trial's rows are whole LinkedIn runs, so description reads in them
+  // belong to other experiments. Only an experiment's own searches count.
+  const checked = e.evidence_from === 'gate_trial' ? 0 : sum(rows, (r) => r.desc_checked);
   if (checked > 0) {
     const passed = sum(rows, (r) => r.desc_pass);
     const failed = ds.history.filter((h) => h.status === 'skipped_desc' && (h.exp || '').split('+').includes(id)).length;

@@ -20,6 +20,12 @@
 # At least 1 positive must match AND 0 negatives must match (case-insensitive).
 
 title_filter:
+  # Gate experiments: a trial adds keywords without editing the lists below, so
+  # the lists stay the control and the scan log tags each role only the trial
+  # admitted. Each needs a rule in data/scan-experiments.yml.
+  # trials:
+  #   - exp: E2
+  #     positive: ["Data"]
   positive:
     # [CUSTOMIZE] Add keywords matching YOUR target roles
     # -- AI/ML roles --
@@ -115,6 +121,17 @@ linkedin:
     max_pages_per_search: 2 # 10 results per page (LinkedIn's guest page size)
     max_requests: 220       # hard ceiling per run; the matrix can outgrow the rate budget
     posted_within_days: 7   # delta window; widen for a first backfill run
+    # Description reads per run, for searches in `generic: describe` mode.
+    max_describe: 40
+    # Optional: read more pages where one search holds more than two pages of
+    # postings. Results come in relevance order, so new roles can sit deep.
+    # Put a change like this behind an experiment (data/scan-experiments.yml).
+    # max_pages_by_location:
+    #   Germany: 5
+
+  # A generic title passes the role gate but names no lane ("Product Manager").
+  # By default those drop unless the company is already in your tracker.
+  keep_generic_titles: false
 
   # Broad is fine here — title_filter.role_gate catches the noise.
   queries:
@@ -132,6 +149,38 @@ linkedin:
     - "Spain"
     - "United Kingdom"
     - "European Union"   # residual catch-all, keep last
+
+  # Added to the matrix only by `--sweep`, for an occasional coverage run.
+  sweep:
+    queries:
+      - "product owner platform"
+    locations:
+      - "France"
+      - "Poland"
+
+  # What a description must say for a generic title to be kept in `describe`
+  # mode: at least `min_matches` distinct terms. Start strict and calibrate by
+  # reading the roles it rejects (`node analyze-scan.mjs --sample-failed EX`).
+  # Terms of three characters or fewer match as whole words.
+  description_gate:
+    min_matches: 2
+    terms:
+      - "platform"
+      - "api"
+      - "integrations"
+      - "developer"
+
+  # Experiments: searches outside the standard matrix, so their yield is
+  # measured on its own. Each `exp` id needs an entry with a decision rule in
+  # data/scan-experiments.yml before its first run. They run after the standard
+  # matrix, so the request cap cuts them first. `--trials-only`, `--no-trials`
+  # and `--exp EX` select them. Fields: queries (a list, or `standard`),
+  # locations, optional remote: true, pages, and generic: drop | keep | describe.
+  trials: []
+  # Example:
+  #   - exp: E1
+  #     queries: ["technical product manager"]
+  #     locations: ["Germany"]
 
 # -- Search queries --
 # Each query triggers a WebSearch. Use site: to filter by portal.

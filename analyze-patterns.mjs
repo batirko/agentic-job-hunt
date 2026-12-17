@@ -15,7 +15,7 @@ import { readFileSync, existsSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { normalizeStatus, classifyOutcome } from './states-core.mjs';
-import { parseTrackerAll, resolveTrackerPath, resolveReportPath } from './tracker-core.mjs';
+import { parseTrackerAll, resolveTrackerPath, resolveReportPath, inboundContact } from './tracker-core.mjs';
 import { splitRow } from './markdown-core.mjs';
 
 const CAREER_OPS = dirname(fileURLToPath(import.meta.url));
@@ -201,6 +201,7 @@ function analyze() {
       report: reportData,
       remoteBucket: classifyRemote(remoteSource),
       companySize: classifyCompanySize(teamSource),
+      inbound: inboundContact(e.notes).inbound,
     };
   });
 
@@ -219,6 +220,22 @@ function analyze() {
   for (const e of enriched) {
     const s = e.normalizedStatus;
     funnel[s] = (funnel[s] || 0) + 1;
+  }
+
+  // --- Who started it ---
+  // An inbound row is a different animal from an application: the company came
+  // first, so nothing about the targeting was tested. Split the record on it,
+  // or a handful of recruiter approaches read as evidence that the outbound
+  // funnel works better than it does.
+  const contactSource = {};
+  for (const key of ['inbound', 'outbound']) {
+    const rows = enriched.filter(e => (key === 'inbound' ? e.inbound : !e.inbound));
+    contactSource[key] = {
+      total: rows.length,
+      byOutcome: Object.fromEntries(
+        OUTCOMES.map(o => [o, rows.filter(e => e.outcome === o).length])
+      ),
+    };
   }
 
   // --- Score comparison by outcome ---
@@ -426,6 +443,7 @@ function analyze() {
       ),
     },
     funnel,
+    contactSource,
     scoreComparison,
     archetypeBreakdown,
     blockerAnalysis,
@@ -444,7 +462,7 @@ function printSummary(result) {
     return;
   }
 
-  const { metadata, funnel, scoreComparison, archetypeBreakdown, blockerAnalysis, remotePolicy, scoreThreshold, techStackGaps, recommendations } = result;
+  const { metadata, funnel, contactSource, scoreComparison, archetypeBreakdown, blockerAnalysis, remotePolicy, scoreThreshold, techStackGaps, recommendations } = result;
 
   console.log(`\n${'='.repeat(60)}`);
   console.log(`  Pattern Analysis — ${metadata.analysisDate}`);
@@ -459,6 +477,21 @@ function printSummary(result) {
     if (funnel[status]) {
       const pct = Math.round((funnel[status] / metadata.total) * 100);
       console.log(`  ${status.padEnd(15)} ${String(funnel[status]).padStart(3)} (${pct}%)`);
+    }
+  }
+
+  // Who started it
+  if (contactSource && contactSource.inbound.total) {
+    console.log('\nWHO STARTED IT');
+    console.log('-'.repeat(40));
+    for (const key of ['outbound', 'inbound']) {
+      const src = contactSource[key];
+      const split = Object.entries(src.byOutcome)
+        .filter(([, n]) => n > 0)
+        .map(([o, n]) => `${o} ${n}`)
+        .join(', ');
+      const label = key === 'inbound' ? 'company first' : 'you applied';
+      console.log(`  ${label.padEnd(15)} ${String(src.total).padStart(3)}   ${split}`);
     }
   }
 

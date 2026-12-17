@@ -8,17 +8,22 @@
  * Holds three things:
  *   1. Geography tables + the location tier resolver
  *   2. Dedup that survives URL-format drift (LinkedIn especially)
- *   3. pipeline.md / scan-history.tsv writers
+ *   3. pipeline.md / scan-history.tsv / scan-runs.tsv writers
  *
  * Geography is system knowledge and lives here. WHICH tier a country lands in
  * is a personal preference and lives in config/profile.yml under `location.tiers`.
  */
 
 import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'fs';
+import { spawnSync } from 'child_process';
+import { fileURLToPath } from 'url';
 import yaml from 'js-yaml';
 import { escapeCell, splitRow } from './markdown-core.mjs';
 
 export const SCAN_HISTORY_PATH = 'data/scan-history.tsv';
+// One row per search per run. This is the evidence base for the scan
+// experiments in data/scan-experiments.yml, read by analyze-scan.mjs.
+export const SCAN_RUNS_PATH = 'data/scan-runs.tsv';
 export const PIPELINE_PATH = 'data/pipeline.md';
 export const APPLICATIONS_PATH = 'data/applications.md';
 export const APPLICATIONS_ARCHIVE_PATH = 'data/applications-archive.md';
@@ -326,18 +331,80 @@ export function loadTierConfig(path = PROFILE_PATH) {
  * 'generic' and let a later, better-informed layer judge it.
  */
 export function classifyTitle(titleFilter) {
-  const positive = (titleFilter?.positive || []).map(k => k.toLowerCase());
-  const negative = (titleFilter?.negative || []).map(k => k.toLowerCase());
-  // role_gate: the title must look like a product role at all. Without this,
-  // broad topic keywords ("AI", "Agent") pull in engineers, advocates and marketers.
-  const roleGate = (titleFilter?.role_gate || []).map(k => k.toLowerCase());
+  const detailed = classifyTitleDetailed(titleFilter);
+  return (title) => detailed(title).verdict;
+}
+
+const VERDICT_RANK = { reject: 0, generic: 1, pass: 2 };
+
+/**
+ * Keyword matcher for title filters.
+ *
+ * Keywords of four or more characters match as substrings. Shorter ones
+ * ("AI", "API", "PM", "IDP") match as whole words, because as substrings they
+ * fire inside ordinary words: "AI" sits in Retail, Principal, Daily and
+ * Detail, and "PM" sits in Development. Measured 2026-11-03: 138 of 3,167
+ * distinct LinkedIn titles in the scan history passed the gate on that alone.
+ *
+ * An upper-case token glued to a lower-case word still counts ("CodeAI",
+ * "GitHubAPI"), since camel case is how product names write an acronym.
+ */
+export function buildKeywordMatcher(keywords) {
+  const esc = (k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tests = (keywords || []).map((k) => {
+    const lower = k.toLowerCase();
+    if (lower.length > 3) return (title, lowerTitle) => lowerTitle.includes(lower);
+    const word = new RegExp(`(?<![a-z0-9])${esc(lower)}(?![a-z0-9])`, 'i');
+    const camel = k === k.toUpperCase() ? new RegExp(`(?<=[a-z])${esc(k)}(?![A-Za-z])`) : null;
+    return (title) => word.test(title) || (camel !== null && camel.test(title));
+  });
+  return (title) => {
+    const lowerTitle = (title || '').toLowerCase();
+    return tests.some((t) => t(title || '', lowerTitle));
+  };
+}
+
+/**
+ * Same three outcomes as classifyTitle, plus the id of the experiment that
+ * changed the outcome, if one did.
+ *
+ * `trials` extends the base filter without editing it: each trial adds
+ * `role_gate`, `positive` or `negative` keywords and carries an `exp` id from
+ * data/scan-experiments.yml. A trial can only improve a verdict (reject to
+ * generic, generic to pass), so the base list stays the control and the scan
+ * log can say which roles only the trial admitted.
+ */
+export function classifyTitleDetailed(titleFilter, trials = []) {
+  const build = (extra = {}) => {
+    const gate = buildKeywordMatcher([...(titleFilter?.role_gate || []), ...(extra.role_gate || [])]);
+    const hasGate = (titleFilter?.role_gate || []).length + (extra.role_gate || []).length > 0;
+    const negative = buildKeywordMatcher([...(titleFilter?.negative || []), ...(extra.negative || [])]);
+    const positiveList = [...(titleFilter?.positive || []), ...(extra.positive || [])];
+    const positive = buildKeywordMatcher(positiveList);
+    return (title) => {
+      // role_gate: the title must look like a product role at all. Without this,
+      // broad topic keywords ("AI", "Agent") pull in engineers, advocates and marketers.
+      if (hasGate && !gate(title)) return 'reject';
+      if (negative(title)) return 'reject';
+      if (positiveList.length === 0 || positive(title)) return 'pass';
+      return 'generic';
+    };
+  };
+
+  const base = build();
+  // Trials never relax `negative`, so only their gate and lane words count.
+  const trialClassifiers = trials
+    .filter((t) => t?.exp)
+    .map((t) => ({ exp: t.exp, classify: build({ role_gate: t.role_gate, positive: t.positive }) }));
 
   return (title) => {
-    const lower = (title || '').toLowerCase();
-    if (roleGate.length > 0 && !roleGate.some(k => lower.includes(k))) return 'reject';
-    if (negative.some(k => lower.includes(k))) return 'reject';
-    if (positive.length === 0 || positive.some(k => lower.includes(k))) return 'pass';
-    return 'generic';
+    const verdict = base(title);
+    if (verdict === 'pass') return { verdict, exp: null };
+    for (const { exp, classify } of trialClassifiers) {
+      const v = classify(title);
+      if (VERDICT_RANK[v] > VERDICT_RANK[verdict]) return { verdict: v, exp };
+    }
+    return { verdict, exp: null };
   };
 }
 
@@ -377,16 +444,40 @@ export function dedupKeys(url) {
 
 // ── Dedup ───────────────────────────────────────────────────────────
 
+/**
+ * One scan-history.tsv line as named fields.
+ *
+ * Columns: url, first_seen, portal, title, company, status, query, exp,
+ * search_loc. The last three are written by the scanners from 2026-11-03 and are
+ * blank on every older row, so a reader must tolerate six to nine fields. Five rows from
+ * April 2026 carry a leading date instead (date, url, status, company, title);
+ * they are read in their own order.
+ */
+export function parseHistoryLine(line) {
+  const f = line.split('\t');
+  if (/^\d{4}-\d{2}-\d{2}$/.test(f[0]) && /^https?:/.test(f[1] || '')) {
+    return { url: f[1], firstSeen: f[0], portal: '', status: f[2] || '', company: f[3] || '', title: f[4] || '', query: '', exp: '', searchLoc: '' };
+  }
+  if (!f[0]) return null;
+  return {
+    url: f[0], firstSeen: f[1] || '', portal: f[2] || '', title: f[3] || '',
+    company: f[4] || '', status: f[5] || '', query: f[6] || '', exp: f[7] || '',
+    searchLoc: f[8] || '',
+  };
+}
+
+/** Every parsed row of the scan history, header skipped. */
+export function readScanHistory() {
+  if (!existsSync(SCAN_HISTORY_PATH)) return [];
+  return readFileSync(SCAN_HISTORY_PATH, 'utf-8').split('\n').slice(1)
+    .map(parseHistoryLine).filter(Boolean);
+}
+
 export function loadSeenUrls() {
   const seen = new Set();
   const add = (url) => dedupKeys(url).forEach(k => seen.add(k));
 
-  if (existsSync(SCAN_HISTORY_PATH)) {
-    for (const line of readFileSync(SCAN_HISTORY_PATH, 'utf-8').split('\n').slice(1)) {
-      const url = line.split('\t')[0];
-      if (url) add(url);
-    }
-  }
+  for (const row of readScanHistory()) add(row.url);
 
   // Match ANY url in pipeline.md, not just "- [ ]" lines. Entries arrive as bare
   // URLs too (pasted by hand, or written by an older scanner), and missing them
@@ -434,12 +525,9 @@ export function loadSeenCompanyRoles() {
   // company+role key and comes straight back the moment the board re-serves the
   // same opening under a new posting id — which N26 does for every city it
   // lists a req in.
-  if (existsSync(SCAN_HISTORY_PATH)) {
-    for (const line of readFileSync(SCAN_HISTORY_PATH, 'utf-8').split('\n').slice(1)) {
-      const [, , , title, company] = line.split('\t');
-      if (!company || !title) continue;
-      seen.add(`${company.trim().toLowerCase()}::${title.trim().toLowerCase()}`);
-    }
+  for (const { title, company } of readScanHistory()) {
+    if (!company || !title) continue;
+    seen.add(`${company.trim().toLowerCase()}::${title.trim().toLowerCase()}`);
   }
 
   return seen;
@@ -462,12 +550,12 @@ export function markSeen(seen, seenRoles, url, company, title) {
 // markdown-core.mjs, shared with the tracker files that use the same
 // convention. Only the line's own shape is decided here.
 
-const PIPELINE_MARKER = /^(tier [SABC]|posted \d{4}-\d{2}-\d{2}|title-generic)$/;
+const PIPELINE_MARKER = /^(tier [SABC]|posted \d{4}-\d{2}-\d{2}|title-generic|desc-lane)$/;
 
 /**
  * Parse one `- [ ]` pipeline line into its fields.
  *
- * Trailing markers (tier / posted / title-generic) have fixed shapes, so they
+ * Trailing markers (tier / posted / title-generic / desc-lane) have fixed shapes, so they
  * are pulled off first from any position. What remains is url, company, title
  * and an optional location. Extra fields there mean an unescaped legacy line:
  * fold them into the title rather than into the location, because a split
@@ -486,13 +574,14 @@ export function parsePipelineLine(line) {
   const tier = (markers.find(m => m.startsWith('tier ')) || '').replace('tier ', '') || null;
   const posted = (markers.find(m => m.startsWith('posted ')) || '').replace('posted ', '') || '';
   const titleGeneric = markers.includes('title-generic');
+  const descLane = markers.includes('desc-lane');
 
   // parts is now [url, company, title…, location?]. A bare three-field line
   // carries no location, so never let the title be read as one.
   const location = parts.length > 3 ? parts.pop() : '';
   const title = parts.slice(2).join(' | ');
 
-  return { url, company: parts[1], title, location, tier, posted, titleGeneric };
+  return { url, company: parts[1], title, location, tier, posted, titleGeneric, descLane };
 }
 
 // ── Writers ─────────────────────────────────────────────────────────
@@ -505,6 +594,9 @@ function formatOfferLine(o) {
   // Marks a title that named no target domain. triage.mjs buckets these apart
   // so they never dilute the worth-evaluating list.
   if (o.titleGeneric) parts.push('title-generic');
+  // The title named no lane but the job description did (see linkedin.generic
+  // `describe` mode). Triage ranks these above a bare generic title.
+  if (o.descLane) parts.push('desc-lane');
   return `- [ ] ${parts.join(' | ')}`;
 }
 
@@ -533,15 +625,72 @@ export function appendToPipeline(offers) {
   writeFileSync(PIPELINE_PATH, text, 'utf-8');
 }
 
+const HISTORY_HEADER = 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\tquery\texp\tsearch_loc\n';
+const tsvCell = (v) => String(v ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+
+/**
+ * Append roles to the scan history. `status` defaults to `added`; the LinkedIn
+ * scanner also writes `skipped_desc` for a generic title whose description named
+ * no lane, so the next run does not fetch the same description again. `query`
+ * and `exp` record which search found the role and which experiment it belongs
+ * to, and `searchLoc` the location that search used (the role's own location is
+ * in the pipeline line), so analyze-scan.mjs can join them to what happened downstream.
+ */
 export function appendToScanHistory(offers, date) {
   if (offers.length === 0) return;
   if (!existsSync(SCAN_HISTORY_PATH)) {
-    writeFileSync(SCAN_HISTORY_PATH, 'url\tfirst_seen\tportal\ttitle\tcompany\tstatus\n', 'utf-8');
+    writeFileSync(SCAN_HISTORY_PATH, HISTORY_HEADER, 'utf-8');
   }
   const lines = offers
-    .map(o => `${o.url}\t${date}\t${o.source}\t${o.title}\t${o.company}\tadded`)
+    .map(o => [o.url, date, o.source, tsvCell(o.title), tsvCell(o.company), o.status || 'added', tsvCell(o.query), tsvCell(o.exp), tsvCell(o.searchLoc)].join('\t'))
     .join('\n') + '\n';
   appendFileSync(SCAN_HISTORY_PATH, lines, 'utf-8');
+}
+
+// ── Run log ─────────────────────────────────────────────────────────
+
+export const SCAN_RUN_COLUMNS = [
+  'run_id', 'date', 'script', 'mode', 'exp', 'query', 'location', 'remote',
+  'pages_read', 'pages_cap', 'last_page_full', 'cards', 'rejected', 'generic',
+  'generic_dropped', 'desc_checked', 'desc_pass', 'out_of_tier', 'kept',
+  'kept_sole', 'dup_history', 'dup_run', 'new', 'new_by_page', 'gate_trial',
+  'run_end',
+];
+
+/**
+ * Append one row per search to data/scan-runs.tsv. `rows` are objects keyed by
+ * SCAN_RUN_COLUMNS. A missing key is written as blank.
+ */
+export function appendToScanRuns(rows) {
+  if (rows.length === 0) return;
+  if (!existsSync(SCAN_RUNS_PATH)) {
+    writeFileSync(SCAN_RUNS_PATH, SCAN_RUN_COLUMNS.join('\t') + '\n', 'utf-8');
+  }
+  const lines = rows.map(r => SCAN_RUN_COLUMNS.map(c => tsvCell(r[c])).join('\t')).join('\n') + '\n';
+  appendFileSync(SCAN_RUNS_PATH, lines, 'utf-8');
+}
+
+/** Parse data/scan-runs.tsv into objects. Numeric columns stay strings. */
+export function readScanRuns() {
+  if (!existsSync(SCAN_RUNS_PATH)) return [];
+  const [header, ...lines] = readFileSync(SCAN_RUNS_PATH, 'utf-8').split('\n').filter(Boolean);
+  const cols = header.split('\t');
+  return lines.map(l => Object.fromEntries(l.split('\t').map((v, i) => [cols[i], v])));
+}
+
+// ── After a scan ────────────────────────────────────────────────────
+
+/**
+ * Both scanners call this at the end of every real run. It logs the round's
+ * stats, prints where each scan experiment stands, and lists the actions that
+ * still need a person or agent. Running it here, not leaving it to whoever
+ * starts the scan, is what keeps the evidence loop from depending on memory.
+ * A failure is reported and never fails the scan itself.
+ */
+export function runPostScanReport() {
+  const script = fileURLToPath(new URL('./analyze-scan.mjs', import.meta.url));
+  const res = spawnSync(process.execPath, [script, '--auto'], { stdio: 'inherit' });
+  if (res.status !== 0) console.error('\n⚠ analyze-scan.mjs --auto failed. The scan itself is saved. Run `node analyze-scan.mjs` to see why.');
 }
 
 // ── Fetch helpers ───────────────────────────────────────────────────
@@ -550,7 +699,10 @@ export const USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
   '(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 
-export async function fetchWithTimeout(url, { timeoutMs = 10_000, headers = {} } = {}) {
+// Returns the response body as text. The timeout covers the body read too:
+// clearing it once headers arrived let a stalled body hang a LinkedIn run for
+// 30+ minutes (2026-12-04).
+export async function fetchTextWithTimeout(url, { timeoutMs = 10_000, headers = {} } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -560,7 +712,7 @@ export async function fetchWithTimeout(url, { timeoutMs = 10_000, headers = {} }
       err.status = res.status;
       throw err;
     }
-    return res;
+    return await res.text();
   } finally {
     clearTimeout(timer);
   }

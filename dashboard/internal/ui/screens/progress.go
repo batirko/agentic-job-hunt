@@ -306,8 +306,17 @@ func (m ProgressModel) renderRates() string {
 
 	lines = append(lines, padStyle.Render(rates))
 
-	// Active summary
+	// Conversations the company started sit beside the rates, never inside
+	// them: a recruiter who reaches out first tested none of the targeting.
 	dimStyle := lipgloss.NewStyle().Foreground(m.theme.Subtext)
+	if m.metrics.Inbound > 0 {
+		lines = append(lines, padStyle.Render(dimStyle.Render(fmt.Sprintf(
+			"rates cover applications sent | %d started by the company, %d of them live or further",
+			m.metrics.Inbound, m.metrics.InboundConversation,
+		))))
+	}
+
+	// Active summary
 	activeInfo := dimStyle.Render(fmt.Sprintf(
 		"%d active applications | %d total offers",
 		m.metrics.ActiveApps, m.metrics.TotalOffers,

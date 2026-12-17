@@ -15,6 +15,11 @@ import (
 
 var (
 	reReportLink     = regexp.MustCompile(`\[(\d+)\]\(([^)]+)\)`)
+	// Mirrors inboundContact() in tracker-core.mjs. Narrow on purpose: the word
+	// "inbound" turns up in ordinary notes prose, so it only counts as the
+	// marker when a date follows it.
+	reInboundDated   = regexp.MustCompile(`(?i)\binbound\s+(?:on\s+)?\d{4}-\d{2}-\d{2}`)
+	reInboundLeading = regexp.MustCompile(`(?i)^\s*inbound\b`)
 	reScoreValue     = regexp.MustCompile(`(\d+\.?\d*)/5`)
 	reArchetype      = regexp.MustCompile(`(?i)\*\*Arquetipo(?:\s+detectado)?\*\*\s*\|\s*(.+)`)
 	reTlDr           = regexp.MustCompile(`(?i)\*\*TL;DR\*\*\s*\|\s*(.+)`)
@@ -291,6 +296,7 @@ func ParseApplications(careerOpsPath string) []model.CareerApplication {
 				Status:   cellAt(cells, columns, "status"),
 				ScoreRaw: scoreRaw,
 				Notes:    cellAt(cells, columns, "notes"),
+				Inbound:  isInbound(cellAt(cells, columns, "notes")),
 				// Legacy wrote a bare ✅/❌; the canonical Output column holds
 				// a link to the generated folder, or "-" for nothing.
 				HasPDF: strings.Contains(output, "✅") || strings.Contains(output, "]("),
@@ -990,6 +996,12 @@ func StatusPriority(status string) int {
 	}
 }
 
+// isInbound reports whether the notes carry the marker for a conversation the
+// company started. Same rule as inboundContact() in tracker-core.mjs.
+func isInbound(notes string) bool {
+	return reInboundDated.MatchString(notes) || reInboundLeading.MatchString(notes)
+}
+
 // ComputeProgressMetrics computes progress-oriented analytics from applications.
 func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetrics {
 	pm := model.ProgressMetrics{}
@@ -1001,7 +1013,16 @@ func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetric
 
 	for _, app := range apps {
 		norm := NormalizeStatus(app.Status)
-		statusCounts[norm]++
+		// The funnel and the rates answer "how do my applications do", so a row
+		// the company started belongs beside them, not inside them.
+		if app.Inbound {
+			pm.Inbound++
+			if norm == "responded" || norm == "interview" || norm == "offer" {
+				pm.InboundConversation++
+			}
+		} else {
+			statusCounts[norm]++
+		}
 
 		if app.Score > 0 {
 			totalScore += app.Score
@@ -1025,7 +1046,7 @@ func ComputeProgressMetrics(apps []model.CareerApplication) model.ProgressMetric
 
 	// Funnel: each stage counts all apps that reached at least that stage.
 	// An app in "interview" has passed through evaluated -> applied -> responded -> interview.
-	total := len(apps)
+	total := len(apps) - pm.Inbound
 	// "ignored" counts as applied: the application was genuinely sent, it just
 	// never got an answer.
 	applied := statusCounts["applied"] + statusCounts["responded"] + statusCounts["interview"] + statusCounts["offer"] + statusCounts["rejected"] + statusCounts["ignored"]

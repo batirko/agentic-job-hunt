@@ -14,6 +14,10 @@ type CareerApplication struct {
 	ReportNumber string
 	Notes        string
 	JobURL       string // URL of the original job posting
+	// Inbound marks a row the company started: a recruiter or hiring manager
+	// reached out first. Read from an `Inbound YYYY-MM-DD` note in the tracker.
+	// The rates below are about applications you sent, so these are held out.
+	Inbound bool
 	// Enrichment (lazy loaded from report)
 	Archetype    string
 	TlDr         string
@@ -42,10 +46,16 @@ type ProgressMetrics struct {
 	// Timeline (weekly activity)
 	WeeklyActivity []WeekActivity
 
-	// Rates
+	// Rates. Denominators count applications you sent — rows the company started
+	// are held out, because a recruiter approach tested none of the targeting.
 	ResponseRate  float64 // Responded / Applied
 	InterviewRate float64 // Interview / Applied
 	OfferRate     float64 // Offer / Applied
+
+	// Conversations the company started, reported beside the rates rather than
+	// inside them.
+	Inbound             int
+	InboundConversation int // of those, how many reached responded or further
 
 	// Averages
 	AvgScore     float64

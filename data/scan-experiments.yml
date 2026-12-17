@@ -1,0 +1,70 @@
+# Scan experiments — what we are testing, and what evidence ends each test
+#
+# Why this file exists: the scan has settings nobody can judge from one round,
+# such as how many pages to read or whether a query earns its requests. Each one
+# is an experiment here. Every real scan logs one row per search to
+# data/scan-runs.tsv and tags each new role with the query and experiment that
+# found it. `node analyze-scan.mjs` turns those rows into evidence and says when
+# an experiment has enough to decide.
+#
+# What happens after every scan (see modes/scan.md):
+#   Automatic: both scanners run `node analyze-scan.mjs --auto` when a real run
+#   ends. It logs a stats entry in data/scan-insights.md, prints where each
+#   experiment stands, and lists the SESSION ACTIONS still open.
+#   The session that ran the scan then does the actions: record the round's
+#   insight, apply any READY rule (edit portals.yml, then set status, decision
+#   and decided_on below), and run any calibration. The list is recomputed from
+#   saved state, so an action nobody took is listed again after the next scan.
+#   Never decide before READY unless the user says to.
+#
+# analyze-scan.mjs never edits portals.yml. The session makes the change and
+# records it here, and says so in its closing message so the user can revert it.
+#   needs_calibration  true until the one-off check in the rule has been done
+#
+# Fields
+#   kind        depth   - reads new_by_page in scan-runs.tsv
+#               overlap - compares the standard queries with each other
+#               tagged  - counts roles carrying the experiment id in scan-history.tsv
+#   min_runs    distinct scan runs that must include the experiment
+#   min_new     new roles that must exist for the metric to mean anything
+#   needs_review  true when the rule depends on what happened to the roles
+#               (evaluated, applied). READY then also needs most of them read.
+#   status      open | decided
+#   split_by    tagged only: location to split the table by location, else by query
+
+# A decided entry records a change that needed no experiment, or the outcome of
+# one. Example:
+#
+#   - id: D1
+#     date: 2026-01-10
+#     title: Role gate accepts "PM"
+#     evidence: >
+#       Applied roles spelled "Senior PM" failed the gate.
+#     change: >
+#       "PM" added to the LinkedIn role_gate. Matches whole words only.
+decided: []
+
+# An experiment is written before its first run, rule included. A rule written
+# after the data arrives is a rationalisation. Example, kept commented out:
+#
+#   - id: E1
+#     title: Read deeper pages in high-volume locations
+#     status: open
+#     started: 2026-01-10
+#     kind: depth
+#     locations: ["Germany"]
+#     min_runs: 4
+#     min_new: 20
+#     hypothesis: >
+#       One search here holds more than two pages of postings in the date
+#       window, and new roles don't sit at the top.
+#     change: pacing.max_pages_by_location set to 5 for Germany.
+#     metric: >
+#       Late share: new roles arriving on page 3 or later, divided by all new
+#       roles in these locations. The first run after the change is excluded.
+#     rule: |
+#       Late share 15% or more: keep 5 pages.
+#       Between 5% and 15%: cut to 3 pages.
+#       Under 5%: return to 2 pages.
+#     needs_calibration: false
+experiments: []

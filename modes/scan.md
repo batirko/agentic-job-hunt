@@ -30,7 +30,39 @@ node scan.mjs && node scan-linkedin.mjs
 
 Both write to `data/pipeline.md` + `data/scan-history.tsv` and share dedup logic in `scan-core.mjs`.
 
-**Useful flags:** `--dry-run` on either. `scan.mjs --company X`. `scan-linkedin.mjs --days 30 --pages 5` to backfill, `--query` / `--location` to narrow.
+**Useful flags:** `--dry-run` on either. `scan.mjs --company X`. `scan-linkedin.mjs --days 30 --pages 5` to backfill, `--query` / `--location` to narrow. `--no-trials`, `--trials-only` and `--exp E5` select the experiment searches (see below).
+
+## The evidence loop (every scan session)
+
+Some scan settings can't be judged from one round: how many pages to read, whether a query earns its requests, whether a lane word belongs in the gate. Each is an experiment in `data/scan-experiments.yml`, with a hypothesis, the evidence it needs, and a decision rule.
+
+**What happens without anyone asking.** At the end of every real run (not `--dry-run`), `scan.mjs` and `scan-linkedin.mjs` themselves:
+
+- append one row per search or board to `data/scan-runs.tsv`, and tag every new role in `data/scan-history.tsv` with the `query`, `exp` and `search_loc` that found it;
+- write a stats entry for the run in `data/scan-insights.md`;
+- print where each experiment stands;
+- print a **SESSION ACTIONS** list at the bottom of their output.
+
+**What the session that ran the scan must do.** A scan is not finished until every item in the last SESSION ACTIONS list is done. The list is computed from saved state, so an item skipped today is listed again after the next scan. You may be a subagent whose output the user never reads, so do the items yourself and put the results in your final report.
+
+1. **READY experiment.** Apply its rule (printed in the report), edit `portals.yml`, and set `status: decided`, `decision` and `decided_on` in `data/scan-experiments.yml`. Applying a pre-registered rule is within your remit. Don't decide an experiment that isn't READY unless the user says to.
+2. **Calibration.** Follow the item's instructions, then set `needs_calibration: false`.
+3. **The round's insight.** `node analyze-scan.mjs --note "..." --note-exp E1,E3`. The stats are already logged, so write what the numbers can't say: a surprise, a role you read and what it showed, a change you made and why.
+4. **Report.** Your final message states, in one short paragraph headed "Scan evidence", what you did for each item, which config you changed, and how to revert it (`git diff portals.yml`). If nothing was pending, say so.
+
+To check the list at any time: `node analyze-scan.mjs --actions` (or `--check`, which exits 1 when anything is pending). The full report with per-query and per-location tables is `node analyze-scan.mjs`.
+
+An experiment is READY when it has enough runs and enough new roles. If its rule depends on what happened to the roles, most of them must also have been read, because an unread role is not evidence against the search that found it.
+
+**Adding an experiment.** Put the change behind an `exp` id so its roles are tagged: a search goes in `linkedin.trials`, a gate change in `linkedin.title_filter.trials`. Then add the entry to `data/scan-experiments.yml` with its rule before the first run. A rule written after the data arrives is a rationalisation. The report picks up a new `tagged` experiment automatically.
+
+**Trials.** `linkedin.trials` entries run after the standard matrix, so the request cap cuts them first. Each takes `queries` (a list, or `standard`), `locations`, optional `remote: true`, `pages`, and `generic: drop | keep | describe`. A trial that repeats a standard search is dropped, so no search is paid for twice.
+
+**Description check.** In `generic: describe` mode a title that names no lane is kept only if its description names at least `linkedin.description_gate.min_matches` distinct terms from `description_gate.terms`. It costs one request per role, capped by `pacing.max_describe`. Failures are logged as `skipped_desc` so the next run doesn't read them again. Passes carry the `desc-lane` pipeline marker, and triage puts them in 🟡 instead of 🔵.
+
+**Coverage sweep:** `scan-linkedin.mjs --sweep --days 0 --pages 5` adds the `linkedin.sweep` queries and locations and drops the date window. `--remote-only` skips the plain location searches. A sweep also logs each dropped generic title and each already-seen posting, so you can review what the title gate and earlier drains removed.
+
+Measured on 2026-11-02: LinkedIn throttled after about 8 requests, so a run managed roughly 6.5 requests per minute. New roles fell from 0.55 per request on the first query to 0.14 on the second, because later queries return mostly the same postings. Run a sweep narrow: one query per lane, priority locations first, and read the log rather than adding more searches.
 
 ### LinkedIn specifics
 
@@ -38,6 +70,8 @@ Both write to `data/pipeline.md` + `data/scan-history.tsv` and share dedup logic
 
 - It is a **delta scan**. Narrow with `--days`, do not crawl deep pagination.
 - Requests are sequential with jittered pacing from `linkedin.pacing` in `portals.yml`.
+- Results arrive in relevance order, not by date, and `sortBy=DD` has no effect on the guest endpoint (tested 2026-11-03). New roles can sit on deep pages, so `pacing.max_pages_by_location` reads more pages where a search holds more than two pages of postings. An experiment can measure whether that pays.
+- Title keywords of three characters or fewer ("AI", "API", "PM") match whole words, so "AI" no longer fires inside "Retail" or "Principal". An upper-case token attached to a lower-case word still counts ("CodeAI").
 - **Rate limits are real but soft.** LinkedIn throttles per IP on a short rolling window (measured: roughly 70-100 requests before a 429, recovering in about a minute). The scanner backs off automatically at 45s / 90s / 180s and continues, so a full run may pause once or twice. It only stops if the window refuses to recover, and it keeps everything collected. The budget is cumulative per IP, so back-to-back runs share it.
 - Dedup keys on the numeric **job ID**, because LinkedIn serves one posting under many URLs (country subdomains, slugged paths, tracking params).
 - The guest endpoint returns **10 cards per request** and `start` is a true item offset, not a page index. Do not change the stride.

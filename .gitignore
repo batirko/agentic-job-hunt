@@ -13,6 +13,7 @@ jds/*
 .update-lock
 
 # Generated
+.cache/
 .resolved-prompt-*
 node_modules/
 bun.lock
@@ -58,3 +59,5 @@ interview-prep/*
 !interview-prep/interview-feedback-log.md
 !interview-prep/rejected-option-excavation.md
 !interview-prep/voice-drill-briefing.md
+!interview-prep/case-study-lessons.md
+!interview-prep/method-profile.md

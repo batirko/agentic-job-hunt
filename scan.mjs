@@ -27,6 +27,8 @@ import {
   markSeen,
   appendToPipeline,
   appendToScanHistory,
+  appendToScanRuns,
+  runPostScanReport,
   PIPELINE_PATH,
   SCAN_HISTORY_PATH,
 } from './scan-core.mjs';
@@ -262,12 +264,20 @@ async function main() {
   const errors = [];
   const emptyBoards = [];
 
+  const runId = new Date().toISOString().slice(0, 19) + 'Z';
+  const runRows = [];
+
   const tasks = targets.map(company => async () => {
     const { type, url } = company._api;
+    // One log row per board, so analyze-scan.mjs can show which boards earn
+    // their place and which have been empty for months.
+    const row = { run_id: runId, date, script: 'scan', mode: 'board', exp: '', query: company.name, location: type, remote: 0, pages_read: 1, pages_cap: 1, cards: 0, rejected: 0, out_of_tier: 0, kept: 0, dup_history: 0, new: 0, run_end: 'complete' };
+    runRows.push(row);
     try {
       const json = await fetchJson(url);
       const jobs = PARSERS[type](json, company.name);
       totalFound += jobs.length;
+      row.cards = jobs.length;
       // A board that answers 200 with an empty list reads exactly like a healthy
       // board with nothing open, so a stale token can hide for months. Record it.
       if (jobs.length === 0) emptyBoards.push(company.name);
@@ -275,6 +285,7 @@ async function main() {
       for (const job of jobs) {
         if (!titleFilter(job.title)) {
           totalFiltered++;
+          row.rejected++;
           continue;
         }
         // Tier resolves desirability. Only untiered locations (US, APAC,
@@ -282,17 +293,22 @@ async function main() {
         const loc = resolveTier(job.location);
         if (!loc.keep) {
           totalLocationFiltered++;
+          row.out_of_tier++;
           continue;
         }
+        row.kept++;
         if (isSeen(seenUrls, job.url, job.company, job.title, seenCompanyRoles)) {
           totalDupes++;
+          row.dup_history++;
           continue;
         }
         // Mark as seen to avoid intra-scan dupes
         markSeen(seenUrls, seenCompanyRoles, job.url, job.company, job.title);
-        newOffers.push({ ...job, tier: loc.tier, source: `${type}-api` });
+        row.new++;
+        newOffers.push({ ...job, tier: loc.tier, source: `${type}-api`, query: company.name });
       }
     } catch (err) {
+      row.run_end = 'error';
       errors.push({ company: company.name, error: err.message });
     }
   });
@@ -300,6 +316,7 @@ async function main() {
   await parallelFetch(tasks, CONCURRENCY);
 
   // 5. Write results
+  if (!dryRun && runRows.length > 0) appendToScanRuns(runRows);
   if (!dryRun && newOffers.length > 0) {
     appendToPipeline(newOffers);
     appendToScanHistory(newOffers, date);
@@ -355,6 +372,7 @@ async function main() {
     }
   }
 
+  if (!dryRun) runPostScanReport();
   console.log(`\n→ Run /job-hunt pipeline to evaluate new offers.`);
   console.log('→ Share results and get help: https://discord.gg/8pRpHETxa4');
 }

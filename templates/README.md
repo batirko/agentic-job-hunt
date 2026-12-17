@@ -8,6 +8,7 @@ System-layer template files used by agentic-job-hunt scripts and modes. An upstr
 |------|---------|---------|
 | `cv-template.html` | `generate-pdf.mjs` | HTML/CSS template for ATS-optimized CV PDFs |
 | `portals.example.yml` | Onboarding | Example portal scanner configuration (copy to `portals.yml` to activate) |
+| `case-study/` | `new-case-study.mjs`, `modes/case-study.md` | Scaffold for a take-home case-study repo: `core/` always, `modules/{analysis,prompts-log,pdf}/` on request |
 | `states.yml` | `verify-pipeline.mjs`, `normalize-statuses.mjs`, `merge-tracker.mjs` | Canonical application states and their aliases |
 
 ### cv-template.html
@@ -29,3 +30,16 @@ Pre-configured portal scanner with 45+ tracked companies and search queries. Con
 Defines the 8 canonical application states (`Evaluated`, `Applied`, `Responded`, `Interview`, `Offer`, `Rejected`, `Discarded`, `SKIP`) with aliases for common variants. All pipeline scripts validate statuses against this file.
 
 **Do not rename states** -- the dashboard and all scripts depend on these exact IDs. You can add aliases if you encounter new variants that should map to an existing state.
+
+### case-study/
+
+The files every new case-study repo starts from. `new-case-study.mjs` copies `core/` plus the modules a case needs, keeps the text for the chosen working mode (`candidate-drafts` or `claude-drafts`), and fills the name tokens. Folders named `claude-skills` and `gitignore` become `.claude/skills` and `.gitignore` in the new repo. `modes/case-study.md` explains the method.
+
+**Third-party skills.** Two skills in `core/claude-skills/` come from other authors. `skills.lock.json` records each source:
+
+| Skill | Source | License |
+|---|---|---|
+| `product-prioritization` | [nearai/ironclaw](https://github.com/nearai/ironclaw/tree/staging/skills/product-prioritization) | Apache-2.0 |
+| `review-strategy` | github.com/nickgiro/claude-skills (no longer reachable) | Not stated |
+
+`session-log` is part of this project.

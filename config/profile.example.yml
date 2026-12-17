@@ -67,5 +67,16 @@ location:
   city: "San Francisco"
   timezone: "PST"
   visa_status: "No sponsorship needed"
+  # Where you can be hired without a permit. Feeds Odds, and prescreen.mjs
+  # ignores right-to-work flags in these countries.
+  work_authorization:
+    unrestricted: ["United States"]
   # For remote roles outside your country:
   # onsite_availability: "1 week/month in any city"
+
+# Optional: settings for prescreen.mjs, the zero-token screen before evaluation.
+prescreen:
+  languages: ["english"]       # a required language not listed here is a hard flag
+  years_gate: 10               # a stated requirement of this many years or more is a hard flag
+  soft_domains: ["gaming", "insurance", "pharma"]  # mentioned 3+ times: soft flag
+  # floors: { united states: 110000, london: 95000 }  # yearly, EUR; postings below drop

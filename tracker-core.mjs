@@ -228,6 +228,37 @@ export function postedDate(notes) {
 }
 
 /**
+ * Who started the conversation.
+ *
+ * Most rows are outbound: the candidate found the posting and applied. A few are inbound —
+ * a recruiter or a hiring manager reached out first. The difference decides
+ * what a conversation proves. analyze-scoring.mjs asks whether a score assigned
+ * before applying predicts a real conversation, and an inbound conversation
+ * tested no score at all, so counting one in the denominator inflates every
+ * rate in the output.
+ *
+ * Recorded as an `Inbound YYYY-MM-DD` note carrying the date the company made
+ * contact, or a bare leading `Inbound` when that date was never captured — the
+ * same trick the `Applied YYYY-MM-DD` and `Posted YYYY-MM-DD` notes use to keep
+ * the tracker schema at 12 columns.
+ *
+ * The match is deliberately narrow. "inbound" also turns up in ordinary prose
+ * ("core function mismatch with inbound PM background", on a row about an
+ * Outbound PM req), so the word only counts as the marker when a date follows
+ * it or when it opens the notes cell.
+ *
+ * Returns `{ inbound, date }`. `date` is null when the row carries the marker
+ * without one; callers must read that as "unknown", never as "no contact".
+ */
+export function inboundContact(notes) {
+  const text = String(notes ?? '');
+  const dated = text.match(/\binbound\s+(?:on\s+)?(\d{4}-\d{2}-\d{2})/i);
+  if (dated) return { inbound: true, date: dated[1] };
+  if (/^\s*inbound\b/i.test(text)) return { inbound: true, date: null };
+  return { inbound: false, date: null };
+}
+
+/**
  * Resolve a report link from the tracker to an absolute path.
  *
  * Links are written relative to applications.md (which lives in data/), so

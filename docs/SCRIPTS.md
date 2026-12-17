@@ -18,6 +18,12 @@ All scripts live in the project root as `.mjs` modules and are exposed via `npm 
 | `npm run archive` | `archive-tracker.mjs` | Move closed rows to `data/applications-archive.md` |
 | `npm run sort` | `sort-tracker.mjs` | Sort both tracker files into status groups |
 | — | `retire-stale.mjs` | Retire silent applications `✅` → `👻` |
+| — | `triage.mjs` | Screen the inbox into `data/triage.md`; `--drain` clears what will never be read, `--keep` and `--except` set what stays |
+| — | `prescreen.mjs` | Zero-token screen of LinkedIn roles before a model reads them: flags language, right-to-work, pay-floor, and years gates |
+| — | `scan-linkedin.mjs` | Zero-token LinkedIn scanner, public endpoints, no account. Logs one evidence row per search |
+| — | `analyze-scan.mjs` | Reads the scan evidence against the open experiments; `--note` records a round's insight |
+| — | `analyze-scoring.mjs` | Does a pre-apply score predict a real conversation? Are recent applications replying less than older ones, by region? |
+| — | `new-case-study.mjs` | Scaffold a case-study repo from `templates/case-study/`; `--add` adds modules to an existing one |
 
 ---
 
@@ -143,7 +149,52 @@ Zero-token portal scanner. Hits ATS APIs (Greenhouse, Ashby, Lever) and career p
 npm run scan
 ```
 
+Each real run appends one row per board to `data/scan-runs.tsv`.
+
 **Exit codes:** `0` scan completed, `1` configuration error or no portals.yml found.
+
+---
+
+## analyze-scan
+
+Reads what the scanners logged and reports each scan experiment's evidence against the amount it needs. Experiments, hypotheses and decision rules live in `data/scan-experiments.yml`.
+
+```bash
+node analyze-scan.mjs                          # latest round, per-query and per-location yield, every experiment
+node analyze-scan.mjs --exp E1                 # one experiment
+node analyze-scan.mjs --since 2026-01-15       # ignore older runs
+node analyze-scan.mjs --note "text" --note-exp E1,E3   # append a dated entry to data/scan-insights.md
+node analyze-scan.mjs --actions                # only the pending session actions
+node analyze-scan.mjs --check                  # same, exit 1 when anything is pending
+node analyze-scan.mjs --sample-failed E2       # 10 roles an experiment's description check rejected
+```
+
+`scan.mjs` and `scan-linkedin.mjs` run `analyze-scan.mjs --auto` themselves at the end of every real run. It writes a stats entry for each run that has none, prints each experiment's status, and lists the SESSION ACTIONS that need a person or agent. The list is recomputed from saved state, so a skipped action reappears after the next scan.
+
+Inputs: `data/scan-runs.tsv` (one row per search, written by `scan.mjs` and `scan-linkedin.mjs`), `data/scan-history.tsv` (each role tagged with `query`, `exp`, `search_loc`), both tracker files, `data/outcomes.tsv`, and `data/pipeline.md`.
+
+An experiment is READY when it has its minimum runs and new roles and, if its rule depends on what happened to the roles, most of them have been read. The script never edits `portals.yml`. The loop each scan session follows is in `modes/scan.md`.
+
+**Exit codes:** `0` always, or `1` with `--check` when an action is pending.
+
+---
+
+## prescreen
+
+Screens LinkedIn roles before any model reads a posting, so full evaluations go only to roles that survive. It fetches each posting's public text (cached in `.cache/jd/`), flags what a text search can find, and prints the sentence behind each flag. It never deletes anything.
+
+```bash
+node prescreen.mjs 4487160955 4488840803       # LinkedIn job ids
+node prescreen.mjs --pipeline --since 2026-01-15   # every unchecked inbox row posted since
+node prescreen.mjs --file ids.txt --json
+```
+
+- **Hard flags (drop):** closed, tier C, a required language you don't list, right-to-work or no sponsorship, stated pay below your floor, a years requirement at or above your gate, fixed-term.
+- **Soft flags (rank lower):** prior history with the company, people management, consultancy or agency, domain gates, five or more stated years.
+
+Your settings come from `config/profile.yml`: the `prescreen:` block (`languages`, `years_gate`, `soft_domains`, `work_authorization_unrestricted`, `floors`) and `compensation.floors_by_region`. See `config/profile.example.yml`.
+
+**Exit codes:** `0` screen completed, `1` unexpected error.
 
 ---
 
@@ -164,3 +215,14 @@ Re-opening an archived row has no script on purpose: move the line back to `data
 
 **Exit codes:** `0` always (moved, or nothing to move).
 
+---
+
+## new-case-study
+
+Scaffolds a take-home case-study repo at `~/Projects/{slug}-casestudy` from `templates/case-study/`: the core files plus any of the optional modules `analysis`, `prompts-log`, and `pdf`. `--mode` is required and picks the working mode, `candidate-drafts` or `claude-drafts`; template text that differs by mode is kept only for the chosen one. It refuses to write into a non-empty folder, never copies `settings.local.json`, and runs `git init` without committing. `modes/case-study.md` says which modules a case needs and what to fill in afterwards.
+
+```bash
+node new-case-study.mjs --company "Acme" --role "Senior PM" --mode candidate-drafts --with analysis,pdf
+node new-case-study.mjs --slug acme --add prompts-log
+node new-case-study.mjs --help
+```

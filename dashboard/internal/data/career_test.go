@@ -320,3 +320,54 @@ func TestUpdateApplicationStatusInArchiveAndRejectsUnknown(t *testing.T) {
 		t.Errorf("live tracker changed by an archive update:\n%s", live)
 	}
 }
+
+func TestIsInboundMatchesTheMarkerNotProse(t *testing.T) {
+	cases := []struct {
+		notes string
+		want  bool
+	}{
+		{"Inbound 2026-08-18. Recruiter outreach on LinkedIn.", true},
+		{"Inbound. Rejected 2026-07-12.", true},
+		{"INBOUND recruiter, screen 2026-08-18.", true},
+		{"Applied 2026-08-12. Inbound on 2026-08-01 first.", true},
+		// The word alone, mid-sentence, is prose. This row is about an
+		// Outbound PM req and was never a recruiter approach.
+		{"GTM/outbound role -- core function mismatch with inbound PM background.", false},
+		{"Applied 2026-08-12. Posted 2026-08-10.", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		if got := isInbound(c.notes); got != c.want {
+			t.Errorf("isInbound(%q) = %v, want %v", c.notes, got, c.want)
+		}
+	}
+}
+
+func TestComputeProgressMetricsHoldsInboundOutOfTheRates(t *testing.T) {
+	apps := []model.CareerApplication{
+		{Status: "✅"}, // applied, no answer yet
+		{Status: "❌"}, // applied, rejected
+		{Status: "🎯", Notes: "Inbound 2026-08-18.", Inbound: true}, // company came first
+		{Status: "❌", Notes: "Inbound.", Inbound: true},            // company came first
+	}
+
+	pm := ComputeProgressMetrics(apps)
+
+	if pm.Inbound != 2 {
+		t.Errorf("Inbound = %d, want 2", pm.Inbound)
+	}
+	if pm.InboundConversation != 1 {
+		t.Errorf("InboundConversation = %d, want 1", pm.InboundConversation)
+	}
+	// Two applications sent, neither of which produced a response. An inbound
+	// interview must not lift the rate that measures how applications do.
+	want := map[string]int{"Evaluated": 2, "Applied": 2, "Responded": 0, "Interview": 0, "Offer": 0}
+	for _, stage := range pm.FunnelStages {
+		if got := stage.Count; got != want[stage.Label] {
+			t.Errorf("funnel %s = %d, want %d", stage.Label, got, want[stage.Label])
+		}
+	}
+	if pm.ResponseRate != 0 || pm.InterviewRate != 0 {
+		t.Errorf("rates = %.1f/%.1f, want 0/0", pm.ResponseRate, pm.InterviewRate)
+	}
+}

@@ -110,6 +110,7 @@ The notes column carries dated markers that scripts parse. They need no schema c
 
 - `Applied YYYY-MM-DD`: when the application went out. The Date column is the evaluation date and often runs weeks earlier.
 - `Posted YYYY-MM-DD`: carry it over from `data/pipeline.md` when you promote a role. The unapplied queue ranks on it, so a dropped date sinks the role.
+- `Inbound YYYY-MM-DD` (or a bare leading `Inbound`): the company reached out first. `analyze-scoring.mjs`, `analyze-patterns.mjs`, and the dashboard hold these out of the rates, because an inbound conversation tested no score. Inbound rows still get an outcome row.
 
 ### Recording Outcomes
 
@@ -122,8 +123,14 @@ When a company makes human contact, add or update its row in `data/outcomes.tsv`
 
 ### The inbox
 
-`node triage.mjs` screens `data/pipeline.md` into `data/triage.md`, and `--drain` clears rows that will never earn a read. A drained row was never reviewed. `data/excluded.md` means a human reviewed the role and said no. Keep the two apart, or the exclusion list stops meaning anything.
+`node triage.mjs` screens `data/pipeline.md` into `data/triage.md`, and `--drain` clears rows that will never earn a read. A drained row was never reviewed. Before a full evaluation, `node prescreen.mjs` drops roles a text search can rule out (language, right-to-work, pay floor, years) and quotes the sentence behind each flag. `data/excluded.md` means a human reviewed the role and said no. Keep the two apart, or the exclusion list stops meaning anything.
+
+## Scanning is stateful
+
+Scan settings that can't be judged from one round are experiments in `data/scan-experiments.yml`, each with a decision rule written before its first run. Both scanners log their evidence and print a SESSION ACTIONS list at the end of every real run. The session that ran the scan does those actions before it reports: record the round's insight, apply any READY rule to `portals.yml`, run any calibration. It names each change and how to revert it in its closing message. The loop and flags: `modes/scan.md`.
 
 ## Interview work
 
 Read `interview-prep/seniority-playbook.md` and `interview-prep/interview-feedback-log.md` first, every time. Prep written without the playbook misses material it already holds. When more prep is on the table, recommend the out-loud drill in `interview-prep/voice-drill-briefing.md` over another prep doc.
+
+A take-home case study gets its own repo, `~/Projects/{slug}-casestudy`, scaffolded by the `case-study` mode (`modes/case-study.md`). The work happens in that repo; this project keeps the method and your lessons in `interview-prep/case-study-lessons.md`. The working mode is chosen when the repo is created: you draft and the agent critiques, or the agent drafts and you own the result through a walkthrough, a cold quiz, and a rewrite. Either way the rehearsal gate blocks sending the document.

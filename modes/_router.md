@@ -29,6 +29,7 @@ Determine the mode from the sub-command or request (`{mode}`):
 | `interview-prep`, `prep`, or an interview at a named company | `interview-prep` |
 | `debrief`, or the user shares a transcript, recording, or company feedback | `interview-debrief` |
 | `self-knowledge` | `self-knowledge` |
+| `case-study`, or a company sent (or will send) a take-home task, assignment, or presentation brief | `case-study` |
 
 **Auto-pipeline detection:** If `{mode}` is not a known sub-command AND contains JD text (keywords: "responsibilities", "requirements", "qualifications", "about the role", "we're looking for", company name + role) or a URL to a JD, execute `auto-pipeline`.
 
@@ -60,6 +61,7 @@ Available commands:
   /job-hunt batch     → Batch processing with parallel workers
   /job-hunt patterns  → Analyze rejection patterns and improve targeting
   /job-hunt followup  → Follow-up cadence tracker: flag overdue, generate drafts
+  /job-hunt case-study → Scaffold a repo for a take-home case study, then debrief it
 
 Inbox: add URLs to data/pipeline.md → /job-hunt pipeline
 Or paste a JD directly to run the full pipeline.
@@ -82,8 +84,8 @@ Read `modes/{mode}.md`
 Applies to: `tracker`, `track`, `deep`, `training`, `project`, `patterns`, `followup`, `self-knowledge`
 
 ### Interview modes (their mode file plus the standing references):
-Read `modes/{mode}.md`, then the required reading it names. For both
-`interview-prep` and `interview-debrief` that always includes
+Read `modes/{mode}.md`, then the required reading it names. For
+`interview-prep`, `interview-debrief`, and `case-study` that always includes
 `interview-prep/seniority-playbook.md` and
 `interview-prep/interview-feedback-log.md`. Skipping the playbook is the
 documented failure mode: prep written without it has already missed material

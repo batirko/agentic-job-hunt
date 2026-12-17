@@ -1,0 +1,25 @@
+{
+  "version": "1.0",
+  "skills": {
+    "product-prioritization": {
+      "name": "product-prioritization",
+      "description": "Product strategy and feature prioritization \u2014 score features by user demand evidence, effort (human vs AI-assisted), strategic alignment, and market signal. Anti-sycophantic forcing questions to cut through opinion.",
+      "source_url": "https://github.com/nearai/ironclaw/tree/staging/skills/product-prioritization",
+      "installed_at": "2026-04-30T08:45:10.369887+00:00",
+      "updated_at": "2026-04-30T08:45:10.369887+00:00",
+      "version": "0.1.0",
+      "files_hash": "sha256:92431a2dc15ad8b2561810ec848c3bc35b3d7e08ffb271030858826998385331",
+      "file_count": 1
+    },
+    "review-strategy": {
+      "name": "review-strategy",
+      "description": "Three-perspective product strategy review of teardowns, structural analyses, and strategy documents. Critiques output quality against the structural strategy framework.",
+      "source_url": "https://github.com/nickgiro/claude-skills/tree/main/review-strategy",
+      "installed_at": "2026-05-30T13:17:15.488035+00:00",
+      "updated_at": "2026-05-30T13:17:15.488035+00:00",
+      "version": null,
+      "files_hash": "sha256:4ea519798353700897a6bd39c50110f3d786cb9d59a6f7c9cb3ba3c6d23d64e7",
+      "file_count": 1
+    }
+  }
+}

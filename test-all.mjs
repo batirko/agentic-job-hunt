@@ -69,6 +69,7 @@ const scripts = [
   { name: 'normalize-statuses.mjs', expectExit: 0 },
   { name: 'dedup-tracker.mjs', expectExit: 0 },
   { name: 'merge-tracker.mjs', expectExit: 0 },
+  { name: 'analyze-scan.mjs', expectExit: 0 }, // read-only report; must survive an empty run log
 ];
 
 for (const { name, allowFail } of scripts) {
@@ -263,7 +264,154 @@ try {
   fail(`Tracker sort tests crashed: ${e.message}`);
 }
 
+// ── 3e. SCAN FILTERS AND EVIDENCE LOG ───────────────────────────
+
+// The title gate decides what the LinkedIn scan keeps, and the history parser
+// decides what it has already seen. Both changed on 2026-11-03: short keywords
+// match whole words, trials extend the gate, and history rows grew two columns.
+console.log('\n3e. Scan filters and evidence log');
+
+try {
+  const core = await import(pathToFileURL(join(ROOT, 'scan-core.mjs')).href);
+  const eq = (label, got, want) => {
+    if (JSON.stringify(got) === JSON.stringify(want)) pass(label);
+    else fail(`${label}: expected ${JSON.stringify(want)}, got ${JSON.stringify(got)}`);
+  };
+
+  const ai = core.buildKeywordMatcher(['AI']);
+  eq('"AI" skips Retail, Principal and Detail', ['Senior Product Manager - Retail', 'Principal Product Manager', 'Senior Product Manager (Detail Ops)'].map(ai), [false, false, false]);
+  eq('"AI" matches a word and a camel-case name', ['Product Manager, AI Platform', 'Sr. Product Manager, CodeAI Foundations'].map(ai), [true, true]);
+
+  const pm = core.buildKeywordMatcher(['PM']);
+  eq('"PM" matches "Sr PM" but not "Development"', ['Sr PM, Platform', 'Development Manager'].map(pm), [true, false]);
+
+  const filter = { role_gate: ['Product Manager', 'PM'], positive: ['Platform', 'AI'], negative: ['Junior'] };
+  eq('gate passes a lane and a spelled-out PM', ['Senior PM, AI Platforms', 'Product Manager, Platform'].map(core.classifyTitle(filter)), ['pass', 'pass']);
+  eq('gate marks a bare title generic', core.classifyTitle(filter)('Senior Product Manager'), 'generic');
+
+  const detailed = core.classifyTitleDetailed(filter, [{ exp: 'E4', positive: ['Data'] }]);
+  eq('trial admits a role and names the experiment', detailed('Product Manager, Data'), { verdict: 'pass', exp: 'E4' });
+  eq('trial leaves a base pass untagged', detailed('Product Manager, Platform'), { verdict: 'pass', exp: null });
+  eq('trial never relaxes a negative keyword', detailed('Junior Product Manager, Data').verdict, 'reject');
+
+  eq('history reader handles a nine-column row', core.parseHistoryLine('https://x.com/1\t2026-11-03\tlinkedin-guest\tPM\tAcme\tadded\tq\tE3\tAustria'),
+    { url: 'https://x.com/1', firstSeen: '2026-11-03', portal: 'linkedin-guest', title: 'PM', company: 'Acme', status: 'added', query: 'q', exp: 'E3', searchLoc: 'Austria' });
+  eq('history reader handles a six-column row', core.parseHistoryLine('https://x.com/2\t2026-10-01\tgreenhouse-api\tPM\tAcme\tadded').query, '');
+  eq('history reader handles the leading-date rows', core.parseHistoryLine('2026-04-17\thttps://x.com/3\tadded\tAcme\tProduct Manager').company, 'Acme');
+
+  const line = core.parsePipelineLine('- [ ] https://www.linkedin.com/jobs/view/1 | Acme | Product Manager | Vienna, Austria | tier S | posted 2026-11-02 | title-generic | desc-lane');
+  eq('pipeline reader keeps the desc-lane marker', [line.descLane, line.titleGeneric, line.location], [true, true, 'Vienna, Austria']);
+} catch (e) {
+  fail(`scan filter tests crashed: ${e.message}`);
+}
+
 // ── 4. DASHBOARD BUILD ──────────────────────────────────────────
+
+console.log('\n3c. Inbound marker');
+
+try {
+  const { inboundContact } = await import(pathToFileURL(join(ROOT, 'tracker-core.mjs')).href);
+
+  const cases = [
+    ['Inbound 2026-08-18. Recruiter outreach on LinkedIn.', true, '2026-08-18'],
+    ['Inbound. Rejected 2026-07-12.', true, null],
+    ['INBOUND recruiter, screen 2026-08-18.', true, null],
+    // The bare word mid-sentence is prose, not the marker. This row is about an
+    // Outbound PM req and no recruiter ever reached out.
+    ['GTM/outbound role -- core function mismatch with inbound PM background.', false, null],
+    ['Applied 2026-08-12. Posted 2026-08-10.', false, null],
+    ['', false, null],
+  ];
+
+  let drift = 0;
+  for (const [notes, wantInbound, wantDate] of cases) {
+    const got = inboundContact(notes);
+    if (got.inbound !== wantInbound || got.date !== wantDate) {
+      fail(`inboundContact("${notes.slice(0, 40)}") = ${JSON.stringify(got)}`);
+      drift++;
+    }
+  }
+  if (!drift) pass('Inbound marker matches the marker, not prose');
+
+  // The Go dashboard carries its own copy of this rule. Two regexes drifting
+  // apart would leave the terminal rates and the calibration disagreeing.
+  const go = readFile('dashboard/internal/data/career.go');
+  if (go.includes('reInboundDated') && go.includes('reInboundLeading')) {
+    pass('Dashboard mirrors the inbound marker rule');
+  } else {
+    fail('dashboard/internal/data/career.go lost its inbound marker regexes');
+  }
+} catch (e) {
+  fail(`Inbound marker test crashed: ${e.message}`);
+}
+
+console.log('\n3f. Recent replies by region');
+
+try {
+  const { classifyRegion, chanceOfAtMost, recentByRegion } =
+    await import(pathToFileURL(join(ROOT, 'analyze-scoring.mjs')).href);
+
+  // A fixed fictional home country, so the test never depends on profile.yml.
+  const HOME = 'Austria';
+  const regionCases = [
+    ['Vienna, Austria (Hybrid)', 'home'],
+    ['Graz', 'home'],
+    ['Remote, Austria', 'home'],
+    ['Remote: European Union, New York (Austria not listed)', 'remote'],
+    ['Remote (EMEA)', 'remote'],
+    ['Berlin, Germany (hybrid)', 'abroad'],
+    ['London, UK', 'abroad'],
+    ['', 'unknown'],
+  ];
+  let drift = 0;
+  for (const [loc, want] of regionCases) {
+    const got = classifyRegion(loc, HOME);
+    if (got !== want) { fail(`classifyRegion("${loc}") = ${got}, want ${want}`); drift++; }
+  }
+  if (!drift) pass('Region grouping reads home, remote and abroad, and honours "not listed"');
+
+  const c = chanceOfAtMost(0, [0.5, 0.5]);
+  if (Math.abs(c - 0.25) < 1e-9 && Math.abs(chanceOfAtMost(2, [0.5, 0.5]) - 1) < 1e-9) {
+    pass('Chance of a count this low is exact');
+  } else {
+    fail(`chanceOfAtMost(0, [0.5, 0.5]) = ${c}, want 0.25`);
+  }
+
+  // Older abroad roles replied one time in four; forty recent ones, all old
+  // enough for every reply to have arrived, got none. That must be flagged.
+  // Home roles kept replying and must not be.
+  const row = (region, age, contact) => ({
+    location: region === 'home' ? 'Vienna' : 'London, UK',
+    priority: 4.2, age, sent: '2026-01-01', contact,
+    firstContact: contact ? '2026-01-06' : null,
+  });
+  const cohort = [];
+  for (let i = 0; i < 40; i++) cohort.push(row('abroad', 200, i % 4 === 0 ? 1 : 0));
+  for (let i = 0; i < 20; i++) cohort.push(row('home', 200, i % 4 === 0 ? 1 : 0));
+  for (let i = 0; i < 40; i++) cohort.push(row('abroad', 30, 0));
+  for (let i = 0; i < 8; i++) cohort.push(row('home', 30, i % 4 === 0 ? 1 : 0));
+
+  const out = recentByRegion(cohort, { windowDays: 60, homeCountry: HOME });
+  const abroad = out.regions.find(r => r.region === 'abroad');
+  const home = out.regions.find(r => r.region === 'home');
+  if (abroad && Math.abs(abroad.expected - 10) < 1e-9 && abroad.chance < 0.05 && home && home.chance === null) {
+    pass('Recent drop in one region is flagged, a steady region is not');
+  } else {
+    fail(`recentByRegion gave abroad ${JSON.stringify(abroad)}, home ${JSON.stringify(home)}`);
+  }
+
+  // A batch younger than every recorded reply gap must expect nothing yet.
+  const young = recentByRegion([...cohort.slice(0, 60), row('abroad', 2, 0)], { windowDays: 60, homeCountry: HOME });
+  const youngAbroad = young.regions.find(r => r.region === 'abroad');
+  if (youngAbroad && youngAbroad.expected === 0) {
+    pass('Applications too young for a reply expect none');
+  } else {
+    fail(`young batch expected ${youngAbroad?.expected}, want 0`);
+  }
+} catch (e) {
+  fail(`Recent replies by region test crashed: ${e.message}`);
+}
+
 
 if (!QUICK) {
   console.log('\n4. Dashboard build');
@@ -371,7 +519,7 @@ console.log('\n3d. Merge holds unwritten TSVs');
 
 let sandbox = null;
 try {
-  sandbox = mkdtempSync(join(tmpdir(), 'career-ops-merge-'));
+  sandbox = mkdtempSync(join(tmpdir(), 'agentic-job-hunt-merge-'));
   for (const f of readdirSync(ROOT).filter(f => f.endsWith('.mjs'))) {
     cpSync(join(ROOT, f), join(sandbox, f));
   }
@@ -390,14 +538,14 @@ try {
   ];
   writeFileSync(join(sandbox, 'data/applications.md'), [
     ...header,
-    '| 2026-08-25 | Northwind | AI Senior Product Manager | 4.4/5 | 3.5/5 | 4.1/5 |  | - | [318](../reports/318-northwind-2026-08-25.md) | Ramat Gan, Israel | x | https://example.com/a |',
+    '| 2026-08-25 | Northwind | AI Senior Product Manager | 4.4/5 | 3.5/5 | 4.1/5 |  | - | [318](../reports/318-northwind-2026-08-25.md) | Berlin, Germany | x | https://example.com/a |',
   ].join('\n'));
   writeFileSync(join(sandbox, 'data/applications-archive.md'), header.join('\n'));
 
   const cols = (o) => [
     '400', '2026-08-25', 'Northwind', 'AI Senior Product Manager',
     '4.0/5', '3.0/5', o.priority, '', '-',
-    '[400](../reports/400-northwind-2026-08-25.md)', 'Ramat Gan, Israel', 'note', 'https://example.com/b',
+    '[400](../reports/400-northwind-2026-08-25.md)', 'Berlin, Germany', 'note', 'https://example.com/b',
   ].join('\t');
   // Scores at or below the row it matches, so the merge writes nothing.
   writeFileSync(join(sandbox, 'batch/tracker-additions/400-northwind.tsv'), cols({ priority: '3.4/5' }));

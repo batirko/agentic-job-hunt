@@ -25,6 +25,9 @@
  *   node triage.mjs --out data/x.md    # write somewhere else
  *   node triage.mjs --drain            # preview clearing 🔴 and 🔵 from the inbox
  *   node triage.mjs --drain --apply    # actually clear them
+ *   node triage.mjs --drain --keep green        # clear everything that is not 🟢
+ *   node triage.mjs --drain --except keep.txt   # spare the URLs listed in a file
+ *   node triage.mjs --drain --keep none --except keep.txt  # clear all but the spared
  */
 
 import { readFileSync, writeFileSync, appendFileSync, existsSync } from 'fs';
@@ -51,14 +54,18 @@ const LANE_TERMS = [
   ['DevEx', ['developer experience', 'devex', 'devx', 'developer productivity',
     'developer tool', 'developer platform', 'developer solution', 'developer portal',
     'developer', 'internal developer', 'backstage', 'techdocs', 'golden path',
-    'platform engineering', 'code quality', 'ide', 'sdlc', 'ci/cd']],
+    'platform engineering', 'code quality', 'ide', 'sdlc', 'ci/cd', 'devops',
+    'tooling', 'dev tools', 'build system']],
   ['Platform', ['platform', 'infrastructure', 'catalog', 'self-service', 'self service',
     'observability', 'monitoring', 'telemetry', 'cloud', 'core service', 'networking',
-    'virtualization', 'compute', 'storage', 'streaming', 'data platform']],
+    'virtualization', 'compute', 'storage', 'streaming', 'data platform',
+    'kubernetes', 'k8s', 'inference', 'cluster', 'database', 'dbaas', 'serverless', 'runtime']],
   ['Integrations', ['integration', 'connector', 'connectivity', 'api', 'sdk',
-    'ecosystem', 'marketplace', 'interoperability', 'partner platform', 'webhook']],
+    'ecosystem', 'marketplace', 'interoperability', 'partner platform', 'webhook',
+    'forward deployed', 'integratie', 'integratieplatform']],
   ['AI', ['ai', 'llm', 'genai', 'gen ai', 'agentic', 'agent', 'machine learning',
-    'ml', 'rag', 'copilot', 'artificial intelligence', 'ki']],
+    'ml', 'aiml', 'rag', 'copilot', 'artificial intelligence', 'ki',
+    'ia']], // "ia" is French for AI: "Data & IA Product Manager"
   ['AppSec', ['security', 'appsec', 'vulnerability', 'sast', 'dast', 'supply chain']],
 ];
 
@@ -361,7 +368,9 @@ function judge(row, ctx) {
   // A title naming no domain is uninformative, not disqualifying. If the
   // company is on the curated dev-tools list it still earns a real verdict;
   // otherwise it goes to the unknown bucket for a human glance.
-  if (row.titleGeneric && !tracked) {
+  // A generic title whose description already named a lane (the scanner's
+  // `describe` mode) has had its JD read, so it skips this bucket.
+  if (row.titleGeneric && !tracked && !row.descLane) {
     const bits = ['Title names no domain — needs the JD to judge'];
     if (tier === 'C') bits.push('tier C location');
     if (agency) bits.push('agency/staffing listing');
@@ -369,12 +378,15 @@ function judge(row, ctx) {
     return { verdict: UNKNOWN, lanes, why: bits, known };
   }
 
-  if (lanes.length === 0 && !technical && !tracked) {
-    return { verdict: SKIP, lanes, why: ['No archetype signal in title or company'], known };
+  if (lanes.length === 0 && !technical && !tracked && !row.descLane) {
+    // Not a drop: a title with no lane word can still be a real match
+    // ("Staff Product Manager, Atlas Clusters"). Keep it readable in 🔵.
+    return { verdict: UNKNOWN, lanes, why: ['Title names no archetype lane, check the JD'], known };
   }
 
   if (lanes.length) why.push(`${lanes.slice(0, 2).join(' + ')} lane`);
   else if (technical) why.push('technical PM, domain not named in title');
+  else if (row.descLane) why.push('title names no lane, job description does');
   if (tracked) why.push('on your curated dev-tools company list');
   if (!senior) why.push('title reads below senior');
   if (agency) why.push('agency/staffing listing, employer hidden');
@@ -485,12 +497,35 @@ function groupDuplicates(rows) {
  * drained only when every one of its rows is drainable. That way an alternate
  * location can never disappear out from under a row that survives.
  */
-function isDrainable(r) {
+/**
+ * URLs listed one per line in a file, to be spared from a drain. Blank lines
+ * and `#` comments are ignored so the file can be annotated while deciding.
+ */
+function loadSpareUrls(path) {
+  if (!path) return new Set();
+  const text = readFileSync(path, 'utf-8');
+  return new Set(
+    text.split('\n')
+      .map(l => l.trim())
+      .filter(l => l && !l.startsWith('#'))
+  );
+}
+
+function isDrainable(r, keep = 'default') {
+  // --keep green: the inbox is being cleared down to the roles worth reading,
+  // so everything that is not 🟢 goes. The carve-outs below are deliberately
+  // skipped: they exist to protect rows from a blanket rule nobody chose, and
+  // this level is only ever set by an explicit decision to clear the backlog.
+  if (keep === 'green') return r.verdict !== PROMISING;
+  // --keep none: everything drains except what --except spares. This is the
+  // "I have reviewed the shortlist, clear the rest" level, so it is only safe
+  // paired with --except. selectDrainable applies the spare list.
+  if (keep === 'none') return true;
   if (r.verdict === SKIP) return true;
   return r.verdict === UNKNOWN && !r.known;
 }
 
-function selectDrainable(rows) {
+function selectDrainable(rows, { keep = 'default', spare = new Set() } = {}) {
   const byGroup = new Map();
   for (const r of rows) {
     const key = groupKey(r);
@@ -500,7 +535,9 @@ function selectDrainable(rows) {
 
   const drain = [];
   for (const group of byGroup.values()) {
-    if (group.every(isDrainable)) drain.push(...group);
+    // A spared URL holds its whole location group, same rule as a survivor.
+    if (group.some(r => spare.has(r.url))) continue;
+    if (group.every(r => isDrainable(r, keep))) drain.push(...group);
   }
   return drain;
 }
@@ -605,6 +642,8 @@ function main() {
   const out = argOf('out') || DEFAULT_OUT;
   const drain = args.includes('--drain');
   const apply = args.includes('--apply');
+  const keep = argOf('keep') || 'default';
+  const spare = loadSpareUrls(argOf('except'));
 
   const firstSeen = loadFirstSeen();
   const { companies: knownCompanies, byCompany, urls } = loadEvaluated();
@@ -626,14 +665,17 @@ function main() {
   const drainDate = new Date().toISOString().slice(0, 10);
   let drained = [];
   if (drain) {
-    drained = selectDrainable(rows);
-    const bulk = { [SKIP]: 0, [UNKNOWN]: 0 };
+    drained = selectDrainable(rows, { keep, spare });
+    const bulk = { [PROMISING]: 0, [MAYBE]: 0, [UNKNOWN]: 0, [SKIP]: 0 };
     for (const r of drained) bulk[r.verdict]++;
-    console.log(`Drain — ${apply ? 'applying' : 'dry run'}`);
+    console.log(`Drain — ${apply ? 'applying' : 'dry run'}${keep === 'default' ? '' : ` (keep: ${keep})`}`);
     console.log(`${'━'.repeat(45)}`);
     console.log(`Inbox rows:            ${totalParsed}`);
-    console.log(`  ${SKIP} clear drop:        ${bulk[SKIP]}`);
+    console.log(`  ${PROMISING} worth evaluating:  ${bulk[PROMISING]}`);
+    console.log(`  ${MAYBE} needs a look:      ${bulk[MAYBE]}`);
     console.log(`  ${UNKNOWN} title uninformative: ${bulk[UNKNOWN]}`);
+    console.log(`  ${SKIP} clear drop:        ${bulk[SKIP]}`);
+    if (spare.size) console.log(`Spared by --except:    ${spare.size} url(s)`);
     console.log(`Removing:              ${drained.length}`);
     console.log(`Left in the inbox:     ${totalParsed - drained.length}\n`);
 

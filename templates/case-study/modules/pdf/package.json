@@ -1,0 +1,11 @@
+{
+  "name": "{{SLUG}}-casestudy",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "html": "node build-html.mjs"
+  },
+  "dependencies": {
+    "marked": "^12.0.0"
+  }
+}
